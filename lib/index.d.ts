@@ -69,6 +69,13 @@ export interface Config {
     toolCallTimeoutMs?: number;
     /** Reject plugin activation when the initial MCP connection fails. Default `false`. */
     failOnStartupError?: boolean;
+    /**
+     * Grant live sessions write access to the Vinegar/Wine state under the
+     * `workspace-write` sandbox. Default `true` on Linux (other platforms no-op).
+     */
+    sandboxRoots?: boolean;
+    /** Extra existing directories to grant alongside the discovered Vinegar roots. */
+    sandboxExtraRoots?: string[];
 }
 /** The subset of the Cordis context this plugin uses. */
 export interface PluginContext {
@@ -95,6 +102,8 @@ export interface PluginContext {
         }): () => void;
     };
     plugin(plugin: unknown, config?: unknown): unknown;
+    /** Cordis scoped injection, present on real contexts only. */
+    inject?: (deps: string[], callback: (scope: unknown) => void) => unknown;
 }
 /** One skill parsed from `skills/<name>/SKILL.md`. */
 export interface ParsedSkill {
@@ -138,6 +147,37 @@ export declare function packageRoot(): string;
  * @returns the environment entries to set, omitting unset fields.
  */
 export declare function launcherEnv(config: Config): Record<string, string>;
+/** Inputs for {@link wineWritableRoots}; all default to the current process. */
+export interface WineWritableRootOptions {
+    /** Home directory used for default Vinegar locations. Default `os.homedir()`. */
+    home?: string;
+    /** Environment overrides; same variable names the launcher understands. */
+    env?: Record<string, string | undefined>;
+    /** Plugin config, including explicit directories and `sandboxExtraRoots`. */
+    config?: Config;
+    /** Platform to discover for. Default `process.platform`. */
+    platform?: NodeJS.Platform;
+}
+/**
+ * Discover the Vinegar/Wine state roots that a `workspace-write` sandbox must
+ * expose to the Studio MCP launcher. The launcher writes Wine's registry and
+ * StudioMCP's token under Vinegar's data, config, cache, and prefix directories.
+ * Only existing physical directories are returned; the sandbox rejects missing,
+ * non-directory, and uncanonical spellings.
+ * @param options - home, environment, config, and platform overrides.
+ * @returns canonical, deduplicated directories; empty off Linux or when none exist.
+ */
+export declare function wineWritableRoots(options?: WineWritableRootOptions): string[];
+/**
+ * Register the Vinegar/Wine roots as runtime writable-root grants for every
+ * live session and each session created later, so workspace-write bash can
+ * start Studio's Wine bridge. Grants follow the plugin's lifetime; grants for
+ * resumed sessions are re-registered when `session/created` fires.
+ * @param ctx - plugin context carrying Cordis `inject`.
+ * @param roots - physical absolute directories to grant.
+ * @param warn - diagnostic sink for registration failures.
+ */
+export declare function installSandboxGrants(ctx: PluginContext, roots: readonly string[], warn?: (message: string) => void): void;
 /**
  * Load the harness MCP client.
  *

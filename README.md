@@ -104,6 +104,8 @@ The bundle inserts one row; override it by id to configure the mount.
 | `env` | `{}` | Extra launcher environment, merged last |
 | `toolCallTimeoutMs` | `60000` | Per-call timeout for Studio tools |
 | `failOnStartupError` | `false` | Refuse to activate when the first connection fails |
+| `sandboxRoots` | `true` | Grant live sessions write access to Vinegar/Wine state under `workspace-write` (Linux only) |
+| `sandboxExtraRoots` | `[]` | Extra existing directories to grant alongside the discovered Vinegar roots |
 
 Example override in a profile or `--patch` overlay:
 
@@ -115,6 +117,25 @@ Example override in a profile or `--patch` overlay:
 ```
 
 The launcher also reads `RBX_STUDIO_MCP_*` from its own environment, so the same knobs work outside the harness.
+
+### Sandbox write access
+
+On Linux, the plugin grants each live DSH session runtime write access to the
+Vinegar/Wine state directories the launcher needs (`ctx.sandboxPolicy.registerWritableRoot`).
+That lets a command under the default `workspace-write` file sandbox start the
+Studio MCP launcher without switching to `danger-full-access`: Wine must update
+its registry and token files under the Vinegar data directory and Wine prefix,
+which lie outside the session workspace.
+
+The plugin discovers the Flatpak root (`~/.var/app/org.vinegarhq.Vinegar`),
+native Vinegar dirs (`~/.local/share/vinegar`, `~/.config/vinegar`,
+`~/.cache/vinegar`), and any `vineDataDir`, `vineConfigDir`, `wineprefix` or
+`RBX_STUDIO_MCP_DATA`/`CONFIG`/`PREFIX` paths, keeping only existing physical
+directories. Grants are runtime-only (never persisted), apply to current and
+future sessions, and are released when a session is disposed. Set
+`sandboxRoots: false` to opt out, or `sandboxExtraRoots` for other Wine state.
+Because the sandbox ignores extra roots under `read-only`, the session still
+needs `workspace-write` (the default in the web profile) for the bridge to run.
 
 ## Files
 
