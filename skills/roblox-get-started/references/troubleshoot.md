@@ -10,6 +10,7 @@ Start with `../../bin/rbx-studio-mcp --detect`. It names the data directory, Stu
 | Tools appear twice | Studio's server is registered twice | Follow the duplicates section in `connect.md` |
 | Tools present, but `list_roblox_studios` is empty | Studio isn't running, no place is open, or the MCP setting is off | Open Studio, open a place, and turn on the setting (`install.md` sections C and D) |
 | `list_roblox_studios` returns `[]` and stderr shows `WS host connection error: Connection refused` | Studio's MCP server is off | Turn on **Enable Studio as MCP server** (`install.md` section D) |
+| Launcher fails with a read-only filesystem or Wine registry error outside the workspace | The file sandbox didn't expose Vinegar's Wine state | Keep the session in `workspace-write` (the default), confirm the plugin is active so it can grant the Vinegar roots, or add a custom path with `sandboxExtraRoots` |
 | `--detect` says "no Vinegar installation found" | Vinegar is missing, or has never run | `install.md` section B, then open Vinegar once (section C) |
 | `--detect` says "no StudioMCP.exe under …/versions" | Studio is missing or out of date | Open Studio through Vinegar; it updates in place |
 | `--detect` says "the Wine prefix … does not exist" | Studio has never completed a launch | Open Studio through Vinegar and let it finish the first run |

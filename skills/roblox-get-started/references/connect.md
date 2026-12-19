@@ -34,6 +34,7 @@ should show one `dsh-rbx` row. `../../bin/rbx-studio-mcp --detect` checks the Li
 ### Where this can run
 
 - `dsh` on the user's own Linux machine can read Vinegar's data directory and run Wine, which is all the bridge needs.
+- Under DeepSeek Harness's `workspace-write` file sandbox the plugin grants each live session runtime write access to Vinegar's state (the data/config/cache dirs and Wine prefix), so the launcher's Wine writes succeed without switching to `danger-full-access`. This is runtime-only and can be disabled with `sandboxRoots: false`; see the README's Sandbox write access section.
 - A container or sandbox that can't see `~/.var/app/org.vinegarhq.Vinegar` (or the native `~/.local/share/vinegar`) cannot reach Studio. Say so and keep helping without Studio.
 - Linux without Vinegar and Roblox Studio cannot reach Studio at all. Follow `install.md`.
 

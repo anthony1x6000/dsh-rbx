@@ -26,7 +26,8 @@
 
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
-import { dirname, join, resolve } from 'node:path'
+import { homedir } from 'node:os'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 /** Cordis plugin name used by loader diagnostics. */
@@ -91,6 +92,13 @@ export interface Config {
   toolCallTimeoutMs?: number
   /** Reject plugin activation when the initial MCP connection fails. Default `false`. */
   failOnStartupError?: boolean
+  /**
+   * Grant live sessions write access to the Vinegar/Wine state under the
+   * `workspace-write` sandbox. Default `true` on Linux (other platforms no-op).
+   */
+  sandboxRoots?: boolean
+  /** Extra existing directories to grant alongside the discovered Vinegar roots. */
+  sandboxExtraRoots?: string[]
 }
 
 /** The subset of the Cordis context this plugin uses. */
@@ -112,6 +120,8 @@ export interface PluginContext {
     }): () => void
   }
   plugin(plugin: unknown, config?: unknown): unknown
+  /** Cordis scoped injection, present on real contexts only. */
+  inject?: (deps: string[], callback: (scope: unknown) => void) => unknown
 }
 
 /** One skill parsed from `skills/<name>/SKILL.md`. */
@@ -232,6 +242,142 @@ export function launcherEnv(config: Config): Record<string, string> {
   }
   for (const [key, value] of Object.entries(config.env ?? {})) env[key] = String(value)
   return env
+}
+
+/** Inputs for {@link wineWritableRoots}; all default to the current process. */
+export interface WineWritableRootOptions {
+  /** Home directory used for default Vinegar locations. Default `os.homedir()`. */
+  home?: string
+  /** Environment overrides; same variable names the launcher understands. */
+  env?: Record<string, string | undefined>
+  /** Plugin config, including explicit directories and `sandboxExtraRoots`. */
+  config?: Config
+  /** Platform to discover for. Default `process.platform`. */
+  platform?: NodeJS.Platform
+}
+
+/** Return `path` when it is an existing physical absolute directory. */
+function physicalDirectory(path: string): string | undefined {
+  if (!isAbsolute(path) || path.includes('\0')) return undefined
+  try {
+    const physical = realpathSync.native(path)
+    if (!statSync(physical).isDirectory()) return undefined
+    return physical
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * Discover the Vinegar/Wine state roots that a `workspace-write` sandbox must
+ * expose to the Studio MCP launcher. The launcher writes Wine's registry and
+ * StudioMCP's token under Vinegar's data, config, cache, and prefix directories.
+ * Only existing physical directories are returned; the sandbox rejects missing,
+ * non-directory, and uncanonical spellings.
+ * @param options - home, environment, config, and platform overrides.
+ * @returns canonical, deduplicated directories; empty off Linux or when none exist.
+ */
+export function wineWritableRoots(options: WineWritableRootOptions = {}): string[] {
+  const platform = options.platform ?? process.platform
+  if (platform !== 'linux') return []
+  const home = options.home ?? homedir()
+  const env = options.env ?? process.env
+  const config = options.config ?? {}
+  const dataHome = env.XDG_DATA_HOME || join(home, '.local/share')
+  const configHome = env.XDG_CONFIG_HOME || join(home, '.config')
+  const cacheHome = env.XDG_CACHE_HOME || join(home, '.cache')
+  const launcherEnv = config.env ?? {}
+  const envValue = (...keys: string[]): string | undefined => {
+    for (const key of keys) {
+      const value = env[key] ?? launcherEnv[key]
+      if (value !== undefined && value.length > 0) return value
+    }
+    return undefined
+  }
+  const candidates: string[] = []
+  const add = (path: string | undefined): void => {
+    if (path !== undefined && path.length > 0) candidates.push(path)
+  }
+  // Automatic locations for the Flatpak and native Vinegar installations.
+  add(join(home, '.var/app/org.vinegarhq.Vinegar'))
+  add(join(dataHome, 'vinegar'))
+  add(join(configHome, 'vinegar'))
+  add(join(cacheHome, 'vinegar'))
+  // Explicit locations from plugin config and the launcher's environment.
+  add(config.vineDataDir)
+  add(config.vineConfigDir)
+  add(config.wineprefix)
+  add(envValue('RBX_STUDIO_MCP_DATA', 'DSH_RBX_STUDIO_MCP_DATA'))
+  add(envValue('RBX_STUDIO_MCP_CONFIG', 'DSH_RBX_STUDIO_MCP_CONFIG'))
+  add(envValue('RBX_STUDIO_MCP_PREFIX', 'DSH_RBX_STUDIO_MCP_PREFIX'))
+  for (const path of config.sandboxExtraRoots ?? []) add(path)
+  const roots: string[] = []
+  const seen = new Set<string>()
+  for (const candidate of candidates) {
+    const physical = physicalDirectory(candidate)
+    if (physical === undefined || seen.has(physical)) continue
+    seen.add(physical)
+    roots.push(physical)
+  }
+  return roots
+}
+
+/** Minimal sessions/sandbox policy surface needed for root grants. */
+interface GrantScope {
+  sessions: { list(): unknown[] }
+  sandboxPolicy: { registerWritableRoot(session: unknown, directory: string): () => void }
+  on(event: string, listener: (session: unknown) => void): unknown
+}
+
+/**
+ * Register the Vinegar/Wine roots as runtime writable-root grants for every
+ * live session and each session created later, so workspace-write bash can
+ * start Studio's Wine bridge. Grants follow the plugin's lifetime; grants for
+ * resumed sessions are re-registered when `session/created` fires.
+ * @param ctx - plugin context carrying Cordis `inject`.
+ * @param roots - physical absolute directories to grant.
+ * @param warn - diagnostic sink for registration failures.
+ */
+export function installSandboxGrants(
+  ctx: PluginContext,
+  roots: readonly string[],
+  warn: (message: string) => void = () => {},
+): void {
+  if (roots.length === 0) return
+  if (typeof ctx.inject !== 'function') return
+  const inject = ctx.inject.bind(ctx)
+  inject(['sessions', 'sandboxPolicy'], (rawScope) => {
+    const scope = rawScope as GrantScope
+    /** Per-session registered root disposers; grants are never persisted. */
+    const sessionGrants = new WeakMap<object, Array<() => void>>()
+    const grant = (session: unknown): void => {
+      if (typeof session !== 'object' || session === null) return
+      if (sessionGrants.has(session)) return
+      const disposers: Array<() => void> = []
+      for (const root of roots) {
+        try {
+          disposers.push(scope.sandboxPolicy.registerWritableRoot(session, root))
+        } catch (error: unknown) {
+          warn(`[dsh-rbx] cannot grant sandbox write access to ${root}: ${String(error)}`)
+        }
+      }
+      if (disposers.length > 0) sessionGrants.set(session, disposers)
+    }
+    const release = (session: unknown): void => {
+      if (typeof session !== 'object' || session === null) return
+      for (const dispose of sessionGrants.get(session) ?? []) {
+        try {
+          dispose()
+        } catch (error: unknown) {
+          warn(`[dsh-rbx] cannot release sandbox write grant: ${String(error)}`)
+        }
+      }
+      sessionGrants.delete(session)
+    }
+    for (const session of scope.sessions.list()) grant(session)
+    scope.on('session/created', (session: unknown) => { grant(session) })
+    scope.on('session/disposed', (session: unknown) => { release(session) })
+  })
 }
 
 /** True when `path` is an executable regular file. */
@@ -414,6 +560,13 @@ export function apply(ctx: PluginContext, config: Config = {}): void {
   if (config.mcp === false) {
     notice(ctx, '[dsh-rbx] MCP mounting disabled by configuration')
     return
+  }
+  if (config.sandboxRoots !== false) {
+    const roots = wineWritableRoots({ config })
+    if (roots.length > 0) {
+      installSandboxGrants(ctx, roots, message => problem(ctx, message))
+      notice(ctx, `[dsh-rbx] granting sessions sandbox write access to ${roots.length} Vinegar root(s)`)
+    }
   }
   // The MCP client connects during its own activation; not awaiting here keeps
   // this plugin's apply synchronous, exactly like a loader-mounted row. A

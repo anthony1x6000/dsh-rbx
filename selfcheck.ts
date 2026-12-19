@@ -7,10 +7,20 @@
  */
 
 import { execFileSync } from 'node:child_process'
-import { existsSync, readFileSync, statSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { apply, findPackageRoot, launcherEnv, loadMcpClient, parseSkillDocument, readSkills } from './index.ts'
+import {
+  apply,
+  findPackageRoot,
+  installSandboxGrants,
+  launcherEnv,
+  loadMcpClient,
+  parseSkillDocument,
+  readSkills,
+  wineWritableRoots,
+} from './index.ts'
 
 const root = findPackageRoot(dirname(fileURLToPath(import.meta.url)))
 let failures = 0
@@ -99,6 +109,107 @@ check('maps wine', env.RBX_STUDIO_MCP_WINE === '/tmp/wine')
 check('merges extra env', env.EXTRA === '1')
 check('omits unset keys', !('RBX_STUDIO_MCP_PREFIX' in env))
 
+console.log('writable roots')
+const fixtureHome = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-rbx-home-')))
+const fixtureExtra = join(fixtureHome, 'extra-root')
+try {
+  mkdirSync(join(fixtureHome, '.var/app/org.vinegarhq.Vinegar/data/vinegar'), { recursive: true })
+  mkdirSync(join(fixtureHome, 'xdg-data/vinegar'), { recursive: true })
+  mkdirSync(join(fixtureHome, 'xdg-config/vinegar'), { recursive: true })
+  mkdirSync(join(fixtureHome, 'custom-data'), { recursive: true })
+  mkdirSync(join(fixtureHome, 'custom-prefix'), { recursive: true })
+  mkdirSync(join(fixtureHome, 'env-prefix'), { recursive: true })
+  mkdirSync(fixtureExtra, { recursive: true })
+  writeFileSync(join(fixtureHome, 'not-a-directory'), '')
+
+  const roots = wineWritableRoots({
+    home: fixtureHome,
+    env: {
+      XDG_DATA_HOME: join(fixtureHome, 'xdg-data'),
+      XDG_CONFIG_HOME: join(fixtureHome, 'xdg-config'),
+    },
+    config: {},
+    platform: 'linux',
+  })
+  check('finds the Flatpak Vinegar root', roots.includes(join(fixtureHome, '.var/app/org.vinegarhq.Vinegar')))
+  check('finds the native Vinegar data root', roots.includes(join(fixtureHome, 'xdg-data/vinegar')))
+  check('finds the native Vinegar config root', roots.includes(join(fixtureHome, 'xdg-config/vinegar')))
+  check('omits missing XDG roots', !roots.includes(join(fixtureHome, '.local/share/vinegar')))
+  check('returns canonical physical paths', roots.every(root => realpathSync.native(root) === root))
+
+  const explicitRoots = wineWritableRoots({
+    home: fixtureHome,
+    env: { RBX_STUDIO_MCP_PREFIX: join(fixtureHome, 'env-prefix') },
+    config: {
+      vineDataDir: join(fixtureHome, 'custom-data'),
+      wineprefix: join(fixtureHome, 'custom-prefix'),
+      sandboxExtraRoots: [fixtureExtra, join(fixtureHome, 'missing-root')],
+    },
+    platform: 'linux',
+  })
+  check('includes the configured Vinegar data dir', explicitRoots.includes(join(fixtureHome, 'custom-data')))
+  check('includes the configured Wine prefix', explicitRoots.includes(join(fixtureHome, 'custom-prefix')))
+  check('includes the launcher env Wine prefix', explicitRoots.includes(join(fixtureHome, 'env-prefix')))
+  check('includes sandboxExtraRoots', explicitRoots.includes(fixtureExtra))
+  check('skips missing extra roots', !explicitRoots.includes(join(fixtureHome, 'missing-root')))
+  check('does not discover roots on non-Linux platforms',
+    wineWritableRoots({ home: fixtureHome, env: {}, config: {}, platform: 'darwin' }).length === 0)
+  check('skips a non-directory candidate', !wineWritableRoots({
+    home: fixtureHome,
+    env: {},
+    config: { vineDataDir: join(fixtureHome, 'not-a-directory') },
+    platform: 'linux',
+  }).includes(join(fixtureHome, 'not-a-directory')))
+
+  console.log('sandbox grants')
+  const existingSession = { id: 'existing' }
+  const newSession = { id: 'new' }
+  const liveSessions = [existingSession]
+  const injectDeps: string[][] = []
+  const registered: Array<[unknown, string]> = []
+  const released: Array<[unknown, string]> = []
+  const listeners: Record<string, (session: unknown) => void> = {}
+  const warningMessages: string[] = []
+  const grantCtx = {
+    inject: (deps: string[], callback: (scope: unknown) => void) => {
+      injectDeps.push(deps)
+      callback({
+        sessions: { list: () => liveSessions },
+        sandboxPolicy: {
+          registerWritableRoot: (session: unknown, directory: string) => {
+            registered.push([session, directory])
+            return () => { released.push([session, directory]) }
+          },
+        },
+        on: (event: string, listener: (session: unknown) => void) => {
+          listeners[event] = listener
+          return () => {}
+        },
+      })
+      return {}
+    },
+  }
+  installSandboxGrants(grantCtx as never, ['/root/a', '/root/b'], message => { warningMessages.push(message) })
+  check('injects sessions and sandboxPolicy',
+    injectDeps.some(deps => deps.includes('sessions') && deps.includes('sandboxPolicy')), JSON.stringify(injectDeps))
+  check('grants every root to an existing session',
+    registered.length === 2 && registered.some(([session, root]) => session === existingSession && root === '/root/a')
+      && registered.some(([session, root]) => session === existingSession && root === '/root/b'))
+  listeners['session/created']?.(newSession)
+  check('grants every root to a newly created session',
+    registered.filter(([session]) => session === newSession).length === 2)
+  listeners['session/created']?.(existingSession)
+  check('does not register a session twice',
+    registered.filter(([session]) => session === existingSession).length === 2)
+  listeners['session/disposed']?.(newSession)
+  check("releases a disposed session's grants",
+    released.filter(([session]) => session === newSession).length === 2)
+  check('no grant errors were reported', warningMessages.length === 0, warningMessages.join('; '))
+
+} finally {
+  rmSync(fixtureHome, { recursive: true, force: true })
+}
+
 console.log('plugin apply (mock context)')
 const registered: string[] = []
 const warnings: string[] = []
@@ -132,6 +243,53 @@ check('mounts the Roblox_Studio stdio server',
   mounted[0]?.serverName === 'Roblox_Studio' && mounted[0]?.transport === 'stdio', JSON.stringify(mounted[0]))
 check('mounts the bundled launcher', mounted[0]?.command === launcher, String(mounted[0]?.command))
 check('loading the MCP client logs no error', !warnings.some(message => message.includes('cannot load')))
+
+console.log('plugin apply sandbox wiring')
+const applyInjectDeps: string[][] = []
+const applyRegistered: string[] = []
+const applySession = { id: 'apply' }
+const applyMock = {
+  logger: mockCtx.logger,
+  skills: mockCtx.skills,
+  plugin: mockCtx.plugin,
+  inject: (deps: string[], callback: (scope: unknown) => void) => {
+    applyInjectDeps.push(deps)
+    callback({
+      sessions: { list: () => [applySession] },
+      sandboxPolicy: {
+        registerWritableRoot: (_session: unknown, directory: string) => {
+          applyRegistered.push(directory)
+          return () => {}
+        },
+      },
+      on: () => () => {},
+    })
+    return {}
+  },
+}
+const applyExtraRoot = realpathSync.native(mkdtempSync(join(tmpdir(), 'dsh-rbx-extra-')))
+try {
+  apply(applyMock as never, { sandboxExtraRoots: [applyExtraRoot] })
+} finally {
+  rmSync(applyExtraRoot, { recursive: true, force: true })
+}
+check('apply requests the sandbox services',
+  applyInjectDeps.some(deps => deps.includes('sessions') && deps.includes('sandboxPolicy')))
+check('apply grants sandboxExtraRoots', applyRegistered.includes(applyExtraRoot), applyRegistered.join(','))
+
+const optOutInjectDeps: string[][] = []
+const optOutMock = {
+  logger: mockCtx.logger,
+  skills: mockCtx.skills,
+  plugin: mockCtx.plugin,
+  inject: (deps: string[], callback: (scope: unknown) => void) => {
+    optOutInjectDeps.push(deps)
+    callback({ sessions: { list: () => [] }, sandboxPolicy: { registerWritableRoot: () => () => {} }, on: () => () => {} })
+    return {}
+  },
+}
+apply(optOutMock as never, { sandboxRoots: false })
+check('sandboxRoots:false skips grant injection', optOutInjectDeps.length === 0)
 
 console.log('harness resolution (optional)')
 if (process.env.DSH_RBX_TEST_HARNESS_ENTRY !== undefined) {
