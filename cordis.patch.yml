@@ -14,7 +14,7 @@
 #   - id: dsh-rbx
 #     config:
 #       serverName: Roblox_Studio
-#       vineDataDir: /home/me/.var/app/org.vinegarhq.Vinegar/data/vinegar
+#       vineDataDir: /home/<you>/.var/app/org.vinegarhq.Vinegar/data/vinegar
 #       mcp: true
 
 - insert:

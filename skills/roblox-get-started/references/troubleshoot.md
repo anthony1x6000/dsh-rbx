@@ -24,6 +24,8 @@ Start with `../../bin/rbx-studio-mcp --detect`. It names the data directory, Stu
 | Connection fails right after the setting is turned on | Another process is holding Studio's MCP port | Close it, then restart Studio |
 | Tool calls go to the wrong place | Several Studio windows are open | Call `list_roblox_studios`, confirm the place by name, and pass that `studio_id` |
 | A tool mentioned in the docs is missing | Studio's tool set varies with its version and feature flags | Use the tools that are there, and suggest updating Studio |
+| `open_place` says "The file failed to open" for a file under `~/Projects` | Vinegar's Flatpak can't read that directory yet | The plugin grants read-only access on activation (`projectsDir`); restart Studio after it does. Don't copy the place. See `roblox-studio-workflow` section 2 |
+| `close_place` times out with `REQUEST_TIMEOUT` | Usually a "Save changes" prompt is open in Studio | Don't answer it for the user. See `roblox-studio-workflow` section 6 |
 
 ## What "working" looks like
 
