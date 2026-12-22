@@ -78,4 +78,4 @@ Call `mcp__Roblox_Studio__list_roblox_studios`:
 - **Empty list:** no place is open, or the MCP setting is off. Go back to step 5.
 - **Tool unavailable or failing:** go to step 6, then check `references/troubleshoot.md`.
 
-Once you're connected, tell the user in one line, then get on with what they asked for. For Roblox-specific guidance, call Studio's `skill` tool, which lists the skills available in their Studio version. Don't rerun this skill, and don't add another MCP server.
+Once you're connected, tell the user in one line, then get on with what they asked for. For opening, playtesting, saving, and closing places without losing work, use the `roblox-studio-workflow` skill. For Roblox-specific guidance, call Studio's `skill` tool, which lists the skills available in their Studio version. Don't rerun this skill, and don't add another MCP server.

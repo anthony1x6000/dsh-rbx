@@ -59,7 +59,7 @@ bin/rbx-studio                     # open Studio through Vinegar
 
 ```
 rbx-studio-mcp detection
-  vinegar data dir : /home/me/.var/app/org.vinegarhq.Vinegar/data/vinegar
+  vinegar data dir : /home/<you>/.var/app/org.vinegarhq.Vinegar/data/vinegar
   studio version   : …/versions/version-9b554450a0fc4e65
   StudioMCP.exe    : …/versions/version-9b554450a0fc4e65/StudioMCP.exe (ok)
   wine             : …/vinegar/kombucha/bin/wine
@@ -81,6 +81,7 @@ dsh ──stdio JSON-RPC──▶ bin/rbx-studio-mcp ──exec──▶ wine St
 
 - **`bin/rbx-studio-mcp`** finds Vinegar's data directory (`~/.var/app/org.vinegarhq.Vinegar/data/vinegar` for the Flatpak, `${XDG_DATA_HOME}/vinegar` otherwise), picks the Studio deployment — preferring the build Studio is *currently running*, so the two halves of the bridge never disagree — finds Wine (Vinegar's bundled `kombucha` build, or the `wineroot` from Vinegar's `config.toml`), sets `WINEPREFIX`, and `exec`s `StudioMCP.exe` with stdout reserved for JSON-RPC.
 - **`index.ts`** mounts one `@deepseek-ai/dsh-mcp-client` instance against that launcher and registers the bundled skill. It is loaded through the harness's own resolution (the CLI entry point), so a linked checkout needs no `node_modules` of its own.
+- **`skills/roblox-studio-workflow/`** covers the working loop once Studio is connected.
 - **`skills/roblox-get-started/`** is the ported setup skill: Linux install/open, connection wiring per client, troubleshooting, and security notes.
 
 Nothing in this package is a third-party MCP proxy: it starts the `StudioMCP.exe` that ships inside Studio, the official MCP server binary.
@@ -106,13 +107,17 @@ The bundle inserts one row; override it by id to configure the mount.
 | `failOnStartupError` | `false` | Refuse to activate when the first connection fails |
 | `sandboxRoots` | `true` | Grant live sessions write access to Vinegar/Wine state under `workspace-write` (Linux only) |
 | `sandboxExtraRoots` | `[]` | Extra existing directories to grant alongside the discovered Vinegar roots |
+| `projectsDir` | `~/Projects` | Directory the Flatpak Vinegar may read, granted read-only on activation; `false` disables |
+| `guardrails.killStudio` | `deny` | Kill commands aimed at Studio, StudioMCP, or Vinegar: `deny`, `ask`, or `off` |
+| `guardrails.publish` | `deny` | Open Cloud requests that publish a place or experience version: `deny`, `ask`, or `off` |
+| `guardrails.cloudWrites` | `ask` | Other Open Cloud writes (any method but GET or HEAD): `deny`, `ask`, or `off` |
 
 Example override in a profile or `--patch` overlay:
 
 ```yaml
 - id: dsh-rbx
   config:
-    vineDataDir: /home/me/.var/app/org.vinegarhq.Vinegar/data/vinegar
+    vineDataDir: /home/<you>/.var/app/org.vinegarhq.Vinegar/data/vinegar
     toolCallTimeoutMs: 120000
 ```
 
@@ -137,14 +142,47 @@ future sessions, and are released when a session is disposed. Set
 Because the sandbox ignores extra roots under `read-only`, the session still
 needs `workspace-write` (the default in the web profile) for the bridge to run.
 
+### Projects access
+
+On activation, if the Vinegar Flatpak is installed and `projectsDir` (default
+`~/Projects`) exists, the plugin runs
+`flatpak override --user --filesystem=<dir>:ro org.vinegarhq.Vinegar`. It first
+reads the current permissions and skips the call when an existing grant already
+covers the directory, so it never narrows a grant. It runs with argv and no
+shell, never throws, and logs one line. Studio must be restarted to see the
+grant. The Flatpak already grants `~/Documents`, so places there need nothing.
+
+### Guardrails
+
+The plugin subscribes to the harness's `tools/pre-execute` hook. A call that
+matches a guardrail is denied, or sent for approval when set to `ask`. A denial
+or an unanswered approval is fail-closed.
+
+- `killStudio` matches a `bash` command with a kill word (`kill`, `pkill`,
+  `killall`, `taskkill`, `flatpak kill`, `--killstudio`) that names Studio,
+  StudioMCP, Vinegar, or Wine's server, or that signals a PID whose live command
+  line does. It is a best-effort filter over command text, not a sandbox.
+- `publish` matches an `open_cloud_invoke` call (any bridge prefix) that is not a
+  read and whose endpoint is a `versions` endpoint or whose body has
+  `versionType=Published`.
+- `cloudWrites` matches any other `open_cloud_invoke` call that is not a GET or
+  HEAD, or has no method.
+
+Coverage: DSH's own tool calls and calls that reach DSH through Claude Code's
+MCP bridge. Claude Code's built-in Bash runs inside Claude Code, and it does not
+pass this hook unless the Claude driver routes built-in tools through DSH
+approval (`approveBuiltinTools`). The guardrails cannot see those calls. The
+`roblox-studio-workflow` skill states the same rules for every session.
+
 ## Files
 
 | File | Role |
 | --- | --- |
-| `index.ts` / `lib/index.js` | Cordis plugin: mounts the MCP client against the bundled launcher, registers the bundled skill |
+| `index.ts` / `lib/index.js` | Cordis plugin: mounts the MCP client against the bundled launcher, registers the bundled skills, grants Vinegar's Flatpak read access to `projectsDir`, guards Studio-killing and publishing tool calls |
 | `bin/rbx-studio-mcp` | Stdio MCP launcher: Vinegar discovery, Wine selection, `StudioMCP.exe` exec |
 | `bin/rbx-studio` | Opens Studio through Vinegar |
 | `skills/roblox-get-started/` | Ported setup skill (`SKILL.md`, `references/`, `SECURITY.md`) |
+| `skills/roblox-studio-workflow/` | How to open, test, save, and close places in a connected Studio, and what its errors mean |
 | `cordis.patch.yml` | Bundle layer: one `dsh-rbx` row |
 | `tests/fixtures/` | Loader stand-in used by `selfcheck.ts` |
 | `selfcheck.ts` | Packaging, launcher, skill, and mount asserts: `pnpm selfcheck` |
