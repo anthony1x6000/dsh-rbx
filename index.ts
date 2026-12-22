@@ -10,7 +10,11 @@
  *    `bin/rbx-studio-mcp` shipped beside this file, so Studio's tools appear as
  *    `mcp__Roblox_Studio__<tool>`.
  * 2. It registers the `roblox-get-started` skill, which walks a user through
- *    installing Vinegar, opening Studio, and turning on Studio's MCP server.
+ *    installing Vinegar, opening Studio, and turning on Studio's MCP server,
+ *    and the `roblox-studio-workflow` skill for working in a connected Studio.
+ * 3. It gives the Flatpak Vinegar read-only access to the projects directory,
+ *    so Studio can open places kept there, and it guards tool calls that would
+ *    kill Studio or publish to Roblox (`tools/pre-execute`).
  *
  * The launcher, not this file, owns every platform detail (Vinegar's data
  * directory, the Wine build, the running Studio's version). It is also usable
@@ -24,6 +28,7 @@
  * @module dsh-rbx
  */
 
+import { execFile } from 'node:child_process'
 import { existsSync, readFileSync, readdirSync, realpathSync, statSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir } from 'node:os'
@@ -99,7 +104,73 @@ export interface Config {
   sandboxRoots?: boolean
   /** Extra existing directories to grant alongside the discovered Vinegar roots. */
   sandboxExtraRoots?: string[]
+  /**
+   * Absolute directory of Roblox projects that the Flatpak Vinegar may read, so
+   * Studio can open them. Granted read-only on activation when the Flatpak is
+   * installed and the directory exists. `false` disables. Default `~/Projects`.
+   * Studio must be restarted before it sees a new grant.
+   */
+  projectsDir?: string | false
+  /** Actions for tool calls that would kill Studio or publish; see {@link Guardrails}. */
+  guardrails?: Guardrails
 }
+
+/** What a guardrail does when it matches a tool call. `off` disables that guardrail. */
+export type GuardAction = 'deny' | 'ask' | 'off'
+
+/** Per-kind guardrail actions. Unset fields take the defaults shown. */
+export interface Guardrails {
+  /**
+   * `kill`, `pkill`, `killall`, `taskkill`, `flatpak kill`, or `--killstudio`
+   * aimed at Studio, StudioMCP, or Vinegar, found in a `bash` command. Default `deny`.
+   */
+  killStudio?: GuardAction
+  /** Open Cloud requests that publish a place or experience version. Default `deny`. */
+  publish?: GuardAction
+  /** Other Open Cloud requests that write (any method but GET or HEAD). Default `ask`. */
+  cloudWrites?: GuardAction
+}
+
+/** Guardrail actions with every default applied. */
+export interface ResolvedGuardrails {
+  killStudio: GuardAction
+  publish: GuardAction
+  cloudWrites: GuardAction
+}
+
+/** Log sink for the projects grant: one line per outcome. */
+export interface GrantLog {
+  info(message: string): void
+  warn(message: string): void
+}
+
+/** Outcome of one `flatpak` call. Failures come back as a non-zero code, never a throw. */
+export interface FlatpakRun {
+  code: number
+  stdout: string
+  stderr: string
+}
+
+/** Runs `flatpak` with an argv. Injected so tests never touch a real Flatpak. */
+export type FlatpakRunner = (argv: readonly string[]) => Promise<FlatpakRun>
+
+/** A tool call as the guard reads it: the harness's pending call name and parsed arguments. */
+export interface GuardedCall {
+  name: string
+  arguments: unknown
+}
+
+/** A guardrail match: its action, a stable code, and the reason shown to the model and the user. */
+export interface GuardVerdict {
+  action: 'deny' | 'ask'
+  code: string
+  reason: string
+}
+
+/** The `tools/pre-execute` decision for a match: a denial, or a request for approval. */
+export type GuardDecision =
+  | { kind: 'deny'; reason: string; info: { name: string; code: string } }
+  | { kind: 'ask'; reason: string; displayReason: { en: string } }
 
 /** The subset of the Cordis context this plugin uses. */
 export interface PluginContext {
@@ -380,6 +451,318 @@ export function installSandboxGrants(
   })
 }
 
+/** Vinegar's Flatpak application id; the only Flatpak the projects grant touches. */
+export const VINEGAR_FLATPAK_ID = 'org.vinegarhq.Vinegar'
+
+/** Upper bound for one `flatpak` call, so a stuck call cannot hold activation. */
+const FLATPAK_TIMEOUT_MS = 20000
+
+/** Output cap for one `flatpak` call; permission listings are a few kilobytes. */
+const FLATPAK_MAX_BUFFER = 1048576
+
+/** Guardrail defaults; `off` is always an explicit choice. */
+const GUARD_DEFAULTS: ResolvedGuardrails = { killStudio: 'deny', publish: 'deny', cloudWrites: 'ask' }
+
+const GUARD_ACTIONS: readonly GuardAction[] = ['deny', 'ask', 'off']
+
+/** Fill defaults; an unknown action name falls back to that guardrail's default. */
+export function resolveGuardrails(input: Guardrails = {}): ResolvedGuardrails {
+  const pick = (value: unknown, fallback: GuardAction): GuardAction => {
+    return GUARD_ACTIONS.find(action => action === value) ?? fallback
+  }
+  return {
+    killStudio: pick(input.killStudio, GUARD_DEFAULTS.killStudio),
+    publish: pick(input.publish, GUARD_DEFAULTS.publish),
+    cloudWrites: pick(input.cloudWrites, GUARD_DEFAULTS.cloudWrites),
+  }
+}
+
+/** Words that signal a process was killed, matched on each whitespace-separated token's basename. */
+const KILL_WORD = /(^|\/)(kill|pkill|killall|taskkill|xkill)$/u
+
+/** Command text or a process command line that names Studio, its MCP bridge, or Vinegar. */
+const STUDIO_TEXT = /RobloxStudio|StudioMCP|vinegar|killstudio|kombucha|wineserver/iu
+
+/** A bare numeric token, read as a PID. */
+const PID_TOKEN = /^\d{1,7}$/u
+
+/** Open Cloud tools, under any bridge prefix (`mcp__…__open_cloud_invoke`). */
+const CLOUD_TOOL = /(^|__)open_cloud_invoke$/u
+
+/** HTTP methods that cannot change Roblox state. */
+const READ_METHODS: ReadonlySet<string> = new Set(['GET', 'HEAD'])
+
+/** Reason shown when a kill is denied. It names the skill and the user's remedy. */
+const KILL_REASON = 'Blocked by dsh-rbx: this would stop Roblox Studio, StudioMCP, or Vinegar, and Studio may hold unsaved work. '
+  + 'Ask the user to quit Studio themselves, then retry. Guidance: the roblox-studio-workflow skill.'
+
+/** Reason shown when a publish is denied. */
+const PUBLISH_REASON = 'Blocked by dsh-rbx: publishing a place or experience version through Open Cloud is not allowed for agents. '
+  + 'Ask the user to publish from Studio. Guidance: the roblox-studio-workflow skill.'
+
+/** Reason shown when an Open Cloud write needs approval. */
+const CLOUD_WRITE_REASON = 'dsh-rbx needs the user to approve this Roblox Open Cloud write before it runs. '
+  + 'Guidance: the roblox-studio-workflow skill.'
+
+/** The live command line of a process, or `undefined`. Reads `/proc`, so Linux-only. */
+export function readProcCmdline(pid: number): string | undefined {
+  try {
+    return readFileSync(`/proc/${String(pid)}/cmdline`, 'utf8').split('\0').join(' ')
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * True when a shell command would signal Studio, StudioMCP, or Vinegar. The
+ * check is on the words of the command, so a `kill` with a PID is matched by
+ * that PID's live command line, and `pkill RobloxStudio` by its pattern. It is
+ * a best-effort filter, not a sandbox: it does not follow shell expansions that
+ * build a name at run time.
+ * @param command - the shell command text.
+ * @param cmdlineOf - resolves a PID to its command line; defaults to `/proc`.
+ */
+export function isStudioKillCommand(
+  command: string,
+  cmdlineOf: (pid: number) => string | undefined = readProcCmdline,
+): boolean {
+  const words = command.split(/[\s;&|()<>`'"=]+/u).filter(word => word.length > 0)
+  const killing = words.some(word => KILL_WORD.test(word)) || /killstudio/iu.test(command)
+  if (!killing) return false
+  if (STUDIO_TEXT.test(command)) return true
+  return words.some((word) => {
+    if (!PID_TOKEN.test(word)) return false
+    const cmdline = cmdlineOf(Number(word))
+    return cmdline !== undefined && STUDIO_TEXT.test(cmdline)
+  })
+}
+
+/** The argument object of a tool call, or `undefined` when it is not an object. */
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
+/** True when an Open Cloud request publishes a version (a `versions` endpoint or `versionType=Published`). */
+export function isPublishRequest(args: Record<string, unknown>): boolean {
+  const endpoint = typeof args.endpoint === 'string' ? args.endpoint : ''
+  if (/publish/iu.test(endpoint) || /\/versions(?:[/?]|$)/u.test(endpoint)) return true
+  return /versionType["']?\s*[=:]\s*["']?Published/iu.test(JSON.stringify(args))
+}
+
+/** A verdict for `action`, or `undefined` when that guardrail is off. */
+function verdictWith(action: GuardAction, code: string, reason: string): GuardVerdict | undefined {
+  if (action === 'off') return undefined
+  return { action, code, reason }
+}
+
+/**
+ * Decide whether one tool call trips a guardrail. Pure apart from the optional
+ * PID lookup, so tests can drive it with fixed command lines.
+ * - `bash` commands that would kill Studio, StudioMCP, or Vinegar: `killStudio`.
+ * - Open Cloud calls that publish: `publish`; other Open Cloud calls that are not
+ *   GET or HEAD (or have no method): `cloudWrites`.
+ * @param call - the pending call's name and parsed arguments.
+ * @param rails - resolved guardrail actions.
+ * @param cmdlineOf - resolves a PID to its command line.
+ * @returns the verdict, or `undefined` when the call may run.
+ */
+export function guardVerdict(
+  call: GuardedCall,
+  rails: ResolvedGuardrails,
+  cmdlineOf: (pid: number) => string | undefined = readProcCmdline,
+): GuardVerdict | undefined {
+  const args = asRecord(call.arguments)
+  if (args === undefined) return undefined
+  if (call.name === 'bash') {
+    const command = typeof args.command === 'string' ? args.command : ''
+    if (isStudioKillCommand(command, cmdlineOf)) return verdictWith(rails.killStudio, 'STUDIO_KILL_BLOCKED', KILL_REASON)
+    return undefined
+  }
+  if (!CLOUD_TOOL.test(call.name)) return undefined
+  const method = typeof args.method === 'string' ? args.method.toUpperCase() : undefined
+  if (method !== undefined && READ_METHODS.has(method)) return undefined
+  if (isPublishRequest(args)) return verdictWith(rails.publish, 'PUBLISH_BLOCKED', PUBLISH_REASON)
+  return verdictWith(rails.cloudWrites, 'CLOUD_WRITE_GATED', CLOUD_WRITE_REASON)
+}
+
+/** The `tools/pre-execute` decision for a verdict: a denial, or a request for approval. */
+export function guardDecision(verdict: GuardVerdict): GuardDecision {
+  if (verdict.action === 'ask') return { kind: 'ask', reason: verdict.reason, displayReason: { en: verdict.reason } }
+  return { kind: 'deny', reason: verdict.reason, info: { name: 'RobloxGuardrail', code: verdict.code } }
+}
+
+/** Minimal `tools` scope surface for the pre-execute listener. */
+interface ToolsScope {
+  on(event: string, listener: (call: GuardedCall, next: () => Promise<unknown>) => Promise<unknown>): unknown
+}
+
+/**
+ * Subscribe to `tools/pre-execute` so calls that trip a guardrail are denied, or
+ * held for approval. A waterfall listener that does not match calls `next()`,
+ * so other listeners still see the call. Denial and approval are fail-closed: an
+ * `ask` with no approval service is denied by the harness.
+ *
+ * Coverage: DSH's own tool calls and calls bridged from Claude Code's MCP
+ * bridge. Claude Code's built-in `Bash` runs inside Claude Code and does not
+ * pass this hook unless the Claude driver routes it through approval.
+ * @param ctx - plugin context; `ctx.inject` must be present on real contexts.
+ * @param rails - resolved guardrail actions.
+ */
+export function installToolGuards(ctx: PluginContext, rails: ResolvedGuardrails): void {
+  if (rails.killStudio === 'off' && rails.publish === 'off' && rails.cloudWrites === 'off') return
+  if (typeof ctx.inject !== 'function') return
+  const inject = ctx.inject.bind(ctx)
+  inject(['tools'], (rawScope) => {
+    const scope = rawScope as ToolsScope
+    scope.on('tools/pre-execute', async (call, next) => {
+      const verdict = guardVerdict(call, rails)
+      if (verdict === undefined) return next()
+      return guardDecision(verdict)
+    })
+  })
+}
+
+/** Where the projects grant looks, or `undefined` when `projectsDir` is `false`. */
+export function resolveProjectsDir(config: Config, home: string = homedir()): string | undefined {
+  if (config.projectsDir === false) return undefined
+  return config.projectsDir ?? join(home, 'Projects')
+}
+
+/**
+ * Run `flatpak` with an argv, never through a shell, and resolve with its exit
+ * code and output. A missing binary or a timeout resolves non-zero.
+ * @param argv - the `flatpak` arguments, without the program name.
+ */
+export function execFlatpak(argv: readonly string[]): Promise<FlatpakRun> {
+  return new Promise((resolvePromise) => {
+    execFile(
+      'flatpak',
+      [...argv],
+      { timeout: FLATPAK_TIMEOUT_MS, maxBuffer: FLATPAK_MAX_BUFFER },
+      (error, stdout, stderr) => {
+        const code = error === null ? 0 : typeof error.code === 'number' ? error.code : 1
+        resolvePromise({ code, stdout: String(stdout), stderr: String(stderr) })
+      },
+    )
+  })
+}
+
+/**
+ * Absolute paths named by the `filesystems=` lines of Flatpak permission output.
+ * `home` maps to the home directory, `host` to `/`, `~/x` to `<home>/x`, and
+ * absolute paths keep their path with any `:ro`, `:rw`, or `:create` suffix
+ * removed. Other keywords (`xdg-*`, `host-os`, …) name no arbitrary directory and
+ * are dropped.
+ * @param text - `flatpak override --show` or `flatpak info --show-permissions` output.
+ * @param home - the home directory for `home` and `~` entries.
+ */
+export function parseFilesystemEntries(text: string, home: string): string[] {
+  const paths: string[] = []
+  for (const line of text.split(/\r?\n/u)) {
+    const match = /^\s*filesystems=(.*)$/u.exec(line)
+    if (match === null) continue
+    for (const raw of (match[1] ?? '').split(';')) {
+      const entry = raw.trim().replace(/:(ro|rw|create)$/u, '')
+      if (entry === 'home' || entry === '~') paths.push(home)
+      else if (entry === 'host') paths.push('/')
+      else if (entry.startsWith('~/')) paths.push(join(home, entry.slice(2)))
+      else if (entry.startsWith('/')) paths.push(entry)
+    }
+  }
+  return paths
+}
+
+/** True when a granted path is the directory itself or one of its ancestors. */
+function grantCovers(granted: string, dir: string): boolean {
+  const base = granted.replace(/\/+$/u, '')
+  if (base === '') return true
+  return dir === base || dir.startsWith(`${base}/`)
+}
+
+/** The projects grant decision: grant, or skip because an existing grant already covers the directory. */
+export type ProjectsGrantPlan = { action: 'grant' } | { action: 'skip'; reason: string }
+
+/**
+ * Decide whether the projects grant is needed. A grant on the directory or any
+ * ancestor already gives access, and adding a `:ro` entry for a directory that
+ * has a read-write grant would narrow it, so that case is skipped too.
+ * @param dir - the canonical absolute directory.
+ * @param granted - absolute paths already granted, from {@link parseFilesystemEntries}.
+ */
+export function planProjectsGrant(dir: string, granted: readonly string[]): ProjectsGrantPlan {
+  const covering = granted.find(entry => grantCovers(entry, dir))
+  if (covering !== undefined) return { action: 'skip', reason: `already covered by ${covering}` }
+  return { action: 'grant' }
+}
+
+/** The first line of a process's stderr, for a one-line warning. */
+function firstLine(text: string): string {
+  return text.trim().split('\n')[0] ?? ''
+}
+
+/**
+ * Give the Flatpak Vinegar read-only access to the projects directory, so Studio
+ * can open places kept there. Changes nothing unless the directory exists, the
+ * Flatpak is installed, and no existing grant already covers the directory.
+ * Never throws and never narrows an existing grant. Studio must be restarted to
+ * see a new grant.
+ * @param dir - the configured directory, or `undefined` when disabled.
+ * @param log - one line per outcome.
+ * @param run - runs `flatpak`; defaults to {@link execFlatpak}.
+ */
+export async function grantProjectsAccess(
+  dir: string | undefined,
+  log: GrantLog,
+  run: FlatpakRunner = execFlatpak,
+): Promise<void> {
+  if (dir === undefined) return
+  try {
+    if (!isAbsolute(dir)) {
+      log.warn(`[dsh-rbx] projectsDir must be an absolute path; not granting Vinegar access to "${dir}"`)
+      return
+    }
+    const physical = physicalDirectory(dir)
+    if (physical === undefined) {
+      log.info(`[dsh-rbx] projectsDir ${dir} does not exist; not granting Vinegar access`)
+      return
+    }
+    if (physical.includes(':')) {
+      log.warn(`[dsh-rbx] projectsDir ${physical} contains ":", which the Flatpak override syntax cannot express; skipping`)
+      return
+    }
+    const installed = await run(['info', VINEGAR_FLATPAK_ID])
+    if (installed.code !== 0) {
+      log.info('[dsh-rbx] the Vinegar Flatpak is not installed; not granting projects access')
+      return
+    }
+    const overrides = await run(['override', '--show', VINEGAR_FLATPAK_ID])
+    const permissions = await run(['info', '--show-permissions', VINEGAR_FLATPAK_ID])
+    if (overrides.code !== 0 || permissions.code !== 0) {
+      log.warn('[dsh-rbx] cannot read the Vinegar Flatpak permissions; not changing them')
+      return
+    }
+    const home = homedir()
+    const granted = [
+      ...parseFilesystemEntries(overrides.stdout, home),
+      ...parseFilesystemEntries(permissions.stdout, home),
+    ]
+    const plan = planProjectsGrant(physical, granted)
+    if (plan.action === 'skip') {
+      log.info(`[dsh-rbx] Vinegar already has access to ${physical} (${plan.reason}); nothing to change`)
+      return
+    }
+    const result = await run(['override', '--user', `--filesystem=${physical}:ro`, VINEGAR_FLATPAK_ID])
+    if (result.code === 0) {
+      log.info(`[dsh-rbx] granted Vinegar's Flatpak read-only access to ${physical}; restart Roblox Studio to see it`)
+    } else {
+      log.warn(`[dsh-rbx] could not grant Vinegar read-only access to ${physical}: ${firstLine(result.stderr)}`)
+    }
+  } catch (error: unknown) {
+    log.warn(`[dsh-rbx] projects access grant failed: ${String(error)}`)
+  }
+}
+
 /** True when `path` is an executable regular file. */
 function isExecutableFile(path: string): boolean {
   try {
@@ -556,6 +939,13 @@ export function apply(ctx: PluginContext, config: Config = {}): void {
     const registered = registerSkills(ctx, join(root, SKILLS_RELATIVE_PATH))
     if (registered > 0) notice(ctx, `[dsh-rbx] registered ${registered} Roblox skill(s)`)
   }
+
+  installToolGuards(ctx, resolveGuardrails(config.guardrails))
+  // Fire and forget: the grant is best-effort and must never delay activation.
+  void grantProjectsAccess(resolveProjectsDir(config), {
+    info: message => notice(ctx, message),
+    warn: message => problem(ctx, message),
+  })
 
   if (config.mcp === false) {
     notice(ctx, '[dsh-rbx] MCP mounting disabled by configuration')
