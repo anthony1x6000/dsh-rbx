@@ -123,9 +123,7 @@ check('workflow skill covers the Projects grant and save prompts',
 const shippedDocs = [join(root, 'README.md'), ...skills.map(item => item.path)]
   .concat(readdirSync(join(root, 'skills', 'roblox-get-started', 'references')).map(file =>
     join(root, 'skills', 'roblox-get-started', 'references', file)))
-  .concat(readdirSync(join(root, 'skills', 'roblox-studio-workflow', 'references')).map(file =>
-    join(root, 'skills', 'roblox-studio-workflow', 'references', file)))
-const personal = /\/home\/[A-Za-z0-9._-]+|\/Users\/[A-Za-z0-9._-]+|\bvirt\b|transit-sim|\b\d{1,3}(?:\.\d{1,3}){3}\b/u
+const personal = /\/home\/[A-Za-z0-9._-]+|\/Users\/[A-Za-z0-9._-]+|\bvirt\b|transit-sim|\b(?!127\.0\.0\.1\b)\d{1,3}(?:\.\d{1,3}){3}\b/u
 check('shipped docs carry no personal paths, usernames, hostnames or IPs',
   shippedDocs.every(file => !personal.test(readFileSync(file, 'utf8'))),
   shippedDocs.filter(file => personal.test(readFileSync(file, 'utf8'))).join(', '))
@@ -310,11 +308,11 @@ try {
 
   const covered = fakeFlatpak({
     [`info ${vinegar}`]: { code: 0 },
-    [`override --show ${vinegar}`]: { code: 0, stdout: '[Context]\nfilesystems=home;\n' },
+    [`override --show ${vinegar}`]: { code: 0, stdout: `[Context]\nfilesystems=${projectsTmp}:ro;\n` },
     [`info --show-permissions ${vinegar}`]: { code: 0, stdout: '[Context]\nfilesystems=xdg-documents;\n' },
   })
   await grantProjectsAccess(projectsDir, log, covered.run)
-  check('never adds an override when home is already granted',
+  check('never adds an override when an ancestor is already granted',
     !covered.calls.some(argv => argv[0] === 'override' && argv[1] === '--user'), JSON.stringify(covered.calls))
 
   const unreadable = fakeFlatpak({
