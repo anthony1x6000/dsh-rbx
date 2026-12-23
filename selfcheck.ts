@@ -148,8 +148,8 @@ check('no shipped doc waits by sleeping or pausing',
 check('the doctor is read-only: no kill, no override writes, no installs',
   !/\b(kill|pkill|killall)\b/u.test(doctorScript)
   && !/flatpak\s+(override\s+--user|install|uninstall|remote-add|remote-delete)/u.test(doctorScript))
-check('a flatpak-missing path tells the user it needs them',
-  setupText.includes('needs the user') || installDoc.includes('needs the user'))
+check('a flatpak-missing path hands the install to the user (needs root)',
+  installDoc.includes('needs root') && setupText.includes('needs root'))
 for (const command of [
   'flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo',
   'flatpak install --user -y flathub org.vinegarhq.Vinegar',
