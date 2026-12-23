@@ -195,6 +195,15 @@ export declare function parseSkillDocument(raw: string): {
     data: Record<string, string>;
     body: string;
 };
+/** Placeholder bundled skills use for this package's absolute `bin/` directory. */
+export declare const BIN_PLACEHOLDER = "{{DSH_RBX_BIN}}";
+/**
+ * Replace {@link BIN_PLACEHOLDER} with the absolute `bin/` directory, so a
+ * skill's commands work from any project directory, not only the plugin's own.
+ * @param content - the skill body as read from disk.
+ * @param binDir - absolute path of this package's `bin/` directory.
+ */
+export declare function renderSkillContent(content: string, binDir: string): string;
 /**
  * Read every `<dir>/<name>/SKILL.md` bundle exactly one level deep, in sorted
  * order. A directory without a `SKILL.md` file is skipped rather than fatal.

@@ -8,17 +8,17 @@ Studio's tools then appear as `mcp__Roblox_Studio__<tool>`: `list_roblox_studios
 
 ## Install
 
-System prerequisites (outside pnpm):
+System prerequisites (outside pnpm). Everything is user-level, with no `sudo`. The agent runs these itself when asked to use Roblox, and checks first with `bin/rbx-studio --doctor`:
 
 ```sh
-flatpak remote-add --if-not-exists --user flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-flatpak install -y --user flathub org.vinegarhq.Vinegar
+flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo
+flatpak info org.vinegarhq.Vinegar >/dev/null 2>&1 || flatpak install --user -y flathub org.vinegarhq.Vinegar
 ```
 
-Launch Studio once so Vinegar downloads Studio and creates its Wine prefix:
+flatpak itself is a system package and needs root, so it is the one step a person does by hand (<https://flatpak.org/setup/>). Then launch Studio once so Vinegar downloads Studio and creates its Wine prefix:
 
 ```sh
-flatpak run org.vinegarhq.Vinegar
+nohup flatpak run org.vinegarhq.Vinegar >/dev/null 2>&1 &
 ```
 
 Then install the bundle into a profile (pnpm only — no profile hand-editing):
@@ -50,6 +50,7 @@ The Assistant button is easy to miss (it's on the right side of the mezzanine ba
 ## Use
 
 ```sh
+bin/rbx-studio --doctor [DIR]          # read-only status: what is installed, what is missing, next step
 bin/rbx-studio-mcp --detect        # what the launcher found: data dir, version, wine, prefix
 bin/rbx-studio-mcp                 # the stdio MCP server itself (what the harness spawns)
 bin/rbx-studio                     # open Studio through Vinegar

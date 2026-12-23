@@ -5,6 +5,7 @@ This skill sets up Roblox Studio on the user's own Linux machine, through [Vineg
 | ID | What the skill does | Where |
 | --- | --- | --- |
 | `SEC_INSTALL_VINEGAR` | Installs Vinegar from Flathub | `references/install.md` section B |
+| `SEC_INSTALL_ROKIT` | Runs the upstream rokit install script for a project that uses Rojo (user-level, no sudo) | `references/install.md` section G |
 | `SEC_RUN_WINE` | Runs Roblox's `StudioMCP.exe` under Wine, in the Wine prefix Vinegar created | `bin/rbx-studio-mcp` |
 
 Both run only on the user's own computer, and only after the user approves a list that names them. One approval covers the actions on that list and nothing else.
@@ -19,6 +20,11 @@ Roblox ships Roblox Studio and its MCP server (`StudioMCP.exe`) only for other p
 - **What it is:** a GPL-3.0 bootstrapper, not a Roblox product and not an MCP server. It downloads Roblox Studio from Roblox's own content servers and manages a Wine prefix.
 - **Signature/provenance:** the Flatpak is sandboxed by Flatpak and signed by Flathub. The skill never downloads a Studio binary directly and never uses a mirror.
 - **No elevation:** the skill uses `--user` Flatpak installs. It never uses `sudo`.
+
+## Installing rokit (Rojo projects only)
+
+- **Source:** the upstream script at `raw.githubusercontent.com/rojo-rbx/rokit`, run only when the user approves it and the project uses Rojo.
+- **No elevation:** user-level install, no `sudo`.
 
 ## Running `StudioMCP.exe` under Wine
 

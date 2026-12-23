@@ -33,6 +33,7 @@ import {
   parseSkillDocument,
   planProjectsGrant,
   readSkills,
+  renderSkillContent,
   resolveGuardrails,
   resolveProjectsDir,
   wineWritableRoots,
@@ -119,6 +120,49 @@ check('workflow skill names the Studio tools it covers',
     'screen_capture', 'open_cloud_invoke'].every(tool => (workflow?.content ?? '').includes(tool)))
 check('workflow skill covers the Projects grant and save prompts',
   ['projectsDir', 'Save changes', 'REQUEST_TIMEOUT', 'rojo serve'].every(term => (workflow?.content ?? '').includes(term)))
+
+console.log('fresh machine setup')
+const setupReferences = join(root, 'skills', 'roblox-get-started', 'references')
+const installDoc = readFileSync(join(setupReferences, 'install.md'), 'utf8')
+const setupText = skill?.content ?? ''
+const doctorScript = readFileSync(join(root, 'bin', 'rbx-studio'), 'utf8')
+const shippedSetupText = [setupText, ...readdirSync(setupReferences).map(file =>
+  readFileSync(join(setupReferences, file), 'utf8')), readFileSync(join(root, 'skills', 'roblox-studio-workflow', 'SKILL.md'), 'utf8')]
+  .join('\n')
+check('setup skill runs one check-first command: the doctor',
+  setupText.includes('{{DSH_RBX_BIN}}/rbx-studio --doctor'))
+check('the doctor is documented in the launcher help', doctorScript.includes('--doctor') && doctorScript.includes('--doctor)'))
+check('the bin path renders to an absolute directory',
+  renderSkillContent(setupText, '/opt/dsh-rbx/bin').includes('/opt/dsh-rbx/bin/rbx-studio --doctor')
+  && !renderSkillContent(setupText, '/opt/dsh-rbx/bin').includes('{{DSH_RBX_BIN}}'))
+check('no shipped doc uses a relative ../../bin path that breaks outside the plugin',
+  !shippedSetupText.includes('../../bin'))
+check('Vinegar install is user-level Flathub, idempotent',
+  installDoc.includes('flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo')
+  && installDoc.includes('flatpak install --user -y flathub org.vinegarhq.Vinegar')
+  && installDoc.includes('flatpak info org.vinegarhq.Vinegar'))
+check('no shipped command runs under sudo',
+  !/(^|[;&|`(]|\$\()\s*sudo\s/mu.test(shippedSetupText + doctorScript))
+check('no shipped doc waits by sleeping or pausing',
+  !/\bsleep\s+\d/u.test(shippedSetupText) && !/after a pause/u.test(shippedSetupText))
+check('the doctor is read-only: no kill, no override writes, no installs',
+  !/\b(kill|pkill|killall)\b/u.test(doctorScript)
+  && !/flatpak\s+(override\s+--user|install|uninstall|remote-add|remote-delete)/u.test(doctorScript))
+check('a flatpak-missing path hands the install to the user (needs root)',
+  installDoc.includes('needs root') && setupText.includes('needs root'))
+for (const command of [
+  'flatpak remote-add --if-not-exists --user flathub https://flathub.org/repo/flathub.flatpakrepo',
+  'flatpak install --user -y flathub org.vinegarhq.Vinegar',
+  'flatpak override --user --filesystem=/home/tester/Work/game:ro org.vinegarhq.Vinegar',
+  'nohup flatpak run org.vinegarhq.Vinegar >/dev/null 2>&1 &',
+  '{{DSH_RBX_BIN}}/rbx-studio --doctor /home/tester/Work/game',
+  'curl -sSf https://raw.githubusercontent.com/rojo-rbx/rokit/main/scripts/install.sh | bash',
+  'rokit add rojo-rbx/rojo',
+  'pgrep -f RobloxStudioBeta\\.exe',
+]) {
+  check(`guardrails allow the setup command: ${command.slice(0, 60)}`,
+    guardVerdict({ name: 'bash', arguments: { command } }, resolveGuardrails({})) === undefined)
+}
 
 const shippedDocs = [join(root, 'README.md'), ...skills.map(item => item.path)]
   .concat(readdirSync(join(root, 'skills', 'roblox-get-started', 'references')).map(file =>
