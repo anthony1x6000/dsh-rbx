@@ -2,7 +2,7 @@
 
 Match the symptom, give the user the single fix, then re-run setup from the top. For anything about registering the server or loading its tools in this client, see `connect.md`.
 
-Start with `../../bin/rbx-studio-mcp --detect`. It names the data directory, Studio version, Wine binary, and `WINEPREFIX` it resolved, so most rows below become obvious from its output.
+Start with `<BIN>/rbx-studio-mcp --detect`. It names the data directory, Studio version, Wine binary, and `WINEPREFIX` it resolved, so most rows below become obvious from its output.
 
 | Symptom | Likely cause | Fix |
 | --- | --- | --- |
@@ -33,7 +33,7 @@ A healthy Linux bridge answers the standard MCP handshake:
 
 ```sh
 printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0"}}}' \
-  | timeout 60 ../../bin/rbx-studio-mcp 2>/dev/null
+  | timeout 60 <BIN>/rbx-studio-mcp 2>/dev/null
 ```
 
 ```

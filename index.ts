@@ -230,6 +230,19 @@ export function parseSkillDocument(raw: string): { data: Record<string, string>;
   return { data, body: raw.slice(match[0].length) }
 }
 
+/** Placeholder bundled skills use for this package's absolute `bin/` directory. */
+export const BIN_PLACEHOLDER = '{{DSH_RBX_BIN}}'
+
+/**
+ * Replace {@link BIN_PLACEHOLDER} with the absolute `bin/` directory, so a
+ * skill's commands work from any project directory, not only the plugin's own.
+ * @param content - the skill body as read from disk.
+ * @param binDir - absolute path of this package's `bin/` directory.
+ */
+export function renderSkillContent(content: string, binDir: string): string {
+  return content.split(BIN_PLACEHOLDER).join(binDir)
+}
+
 /**
  * Read every `<dir>/<name>/SKILL.md` bundle exactly one level deep, in sorted
  * order. A directory without a `SKILL.md` file is skipped rather than fatal.
@@ -896,9 +909,10 @@ async function mountStudioMcp(
  * Register every bundled skill with `ctx.skills`.
  * @param ctx - plugin context.
  * @param skillsDir - absolute path of the package's `skills/` directory.
+ * @param binDir - absolute path of the package's `bin/` directory, rendered into skill content.
  * @returns the number of registered skills.
  */
-function registerSkills(ctx: PluginContext, skillsDir: string): number {
+function registerSkills(ctx: PluginContext, skillsDir: string, binDir: string): number {
   let skills: ParsedSkill[]
   try {
     skills = readSkills(skillsDir)
@@ -914,7 +928,7 @@ function registerSkills(ctx: PluginContext, skillsDir: string): number {
         name: skill.name,
         description: skill.description,
         ...skill.whenToUse !== undefined ? { whenToUse: skill.whenToUse } : {},
-        content: skill.content,
+        content: renderSkillContent(skill.content, binDir),
         path: skill.path,
         resourceBase: { kind: 'directory', path: directory },
       })
@@ -936,7 +950,7 @@ export function apply(ctx: PluginContext, config: Config = {}): void {
   const root = packageRoot()
 
   if (config.skills !== false) {
-    const registered = registerSkills(ctx, join(root, SKILLS_RELATIVE_PATH))
+    const registered = registerSkills(ctx, join(root, SKILLS_RELATIVE_PATH), join(root, 'bin'))
     if (registered > 0) notice(ctx, `[dsh-rbx] registered ${registered} Roblox skill(s)`)
   }
 

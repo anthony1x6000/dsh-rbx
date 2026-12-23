@@ -6,9 +6,12 @@
 # the "update Studio" action. Any extra arguments are forwarded to Studio.
 #
 # Usage:
-#   rbx-studio                 open Studio (installing or updating first)
-#   rbx-studio --detect        print what was detected and exit 0/1
-#   rbx-studio --help          this text
+#   rbx-studio                    open Studio (installing or updating first)
+#   rbx-studio --doctor [DIR]     read-only status: what is installed, what is
+#                                 missing, and the next step; DIR is a project
+#                                 directory to check against Vinegar's access
+#   rbx-studio --detect           print what was detected and exit 0/1
+#   rbx-studio --help             this text
 #
 # Environment overrides:
 #   RBX_STUDIO_MCP_DATA   Vinegar data dir (same variable as rbx-studio-mcp)
@@ -31,10 +34,105 @@ find_data_dir() {
   return 1
 }
 
+yn() { if [ "$1" = 1 ]; then printf 'yes'; else printf 'no'; fi; }
+
+# Filesystem paths Vinegar's Flatpak can read, one absolute path per line.
+# Reads permissions only; `home`, `host` and `~` are mapped to real paths.
+flatpak_granted_paths() {
+  command -v flatpak >/dev/null 2>&1 || return 0
+  {
+    flatpak override --show org.vinegarhq.Vinegar 2>/dev/null || true
+    flatpak info --show-permissions org.vinegarhq.Vinegar 2>/dev/null || true
+  } | sed -n 's/^[[:space:]]*filesystems=//p' | tr ';' '\n' \
+    | sed -e 's/:\(ro\|rw\|create\)$//' -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' \
+    | while IFS= read -r entry; do
+        case "$entry" in
+          home|'~') printf '%s\n' "$HOME" ;;
+          host) printf '/\n' ;;
+          '~/'*) printf '%s\n' "$HOME/${entry#'~/'}" ;;
+          /*) printf '%s\n' "$entry" ;;
+        esac
+      done
+}
+
+# True when Vinegar's Flatpak can read the absolute directory $1.
+path_covered() {
+  local dir="${1%/}" granted
+  while IFS= read -r granted; do
+    granted="${granted%/}"
+    if [ -z "$granted" ]; then return 0; fi
+    case "$dir/" in "$granted/"*) return 0 ;; esac
+  done < <(flatpak_granted_paths)
+  return 1
+}
+
+doctor() {
+  local project="${1:-}" projects="$HOME/Projects" data bin_dir physical remotes
+  local flatpak_ok=0 flathub_ok=0 vinegar_ok=0 studio_ok=0 projects_ok=1 project_ok=1 ready=0 next
+  bin_dir="$(cd "$(dirname "$0")" && pwd)"
+
+  printf 'rbx-studio doctor (read-only)\n'
+  printf '  plugin bin dir   : %s\n' "$bin_dir"
+  if command -v flatpak >/dev/null 2>&1; then
+    flatpak_ok=1
+    remotes="$(flatpak remotes --columns=name 2>/dev/null || true)"
+    case $'\n'"$remotes"$'\n' in *$'\nflathub\n'*) flathub_ok=1 ;; esac
+  fi
+  if [ "$flatpak_ok" = 1 ] && flatpak info org.vinegarhq.Vinegar >/dev/null 2>&1; then
+    vinegar_ok=1
+  fi
+  data="$(find_data_dir || true)"
+  if [ -n "$data" ] && compgen -G "$data/versions/*/StudioMCP.exe" >/dev/null; then
+    studio_ok=1
+  fi
+  printf '  flatpak          : %s\n' "$(yn "$flatpak_ok")"
+  printf '  flathub remote   : %s\n' "$(yn "$flathub_ok")"
+  printf '  vinegar flatpak  : %s\n' "$(yn "$vinegar_ok")"
+  printf '  studio installed : %s\n' "$(yn "$studio_ok")"
+  printf '  studio running   : %s\n' "$(pgrep -f 'RobloxStudioBeta\.exe' >/dev/null 2>&1 && echo yes || echo no)"
+
+  if [ -d "$projects" ]; then
+    projects_ok=0
+    if [ "$flatpak_ok" = 1 ] && path_covered "$projects"; then projects_ok=1; fi
+    printf '  ~/Projects       : %s readable by Vinegar\n' "$(yn "$projects_ok")"
+  else
+    printf '  ~/Projects       : not present\n'
+  fi
+  if [ -n "$project" ]; then
+    project_ok=0
+    if [ -d "$project" ]; then
+      physical="$(cd "$project" && pwd -P)"
+      if [ "$flatpak_ok" = 1 ] && path_covered "$physical"; then project_ok=1; fi
+      printf '  project          : %s (%s readable by Vinegar)\n' "$physical" "$(yn "$project_ok")"
+    else
+      printf '  project          : %s (not a directory)\n' "$project"
+    fi
+  fi
+
+  if [ "$flatpak_ok" = 0 ]; then
+    next="the user installs flatpak with their distro (needs root; https://flathub.org/setup), then rerun --doctor"
+  elif [ "$vinegar_ok" = 0 ]; then
+    next="install Vinegar: references/install.md section B"
+  elif [ "$studio_ok" = 0 ]; then
+    next="open Studio: references/install.md section C, then wait for the user to report back"
+  elif [ "$project_ok" = 0 ]; then
+    next="grant the project: references/install.md section E"
+  else
+    ready=1
+    next="ask the user to sign in, open a place, and enable the MCP setting, then call list_roblox_studios"
+  fi
+  printf 'next: %s\n' "$next"
+  [ "$ready" = 1 ]
+}
+
 case "${1:-}" in
   -h|--help)
-    sed -n '2,14p' "$0" | sed 's/^# \{0,1\}//'
+    sed -n '2,/^set -euo/{/^set -euo/d;p}' "$0" | sed 's/^# \{0,1\}//'
     exit 0
+    ;;
+  --doctor)
+    if doctor "${2:-}"; then exit 0; fi
+    exit 1
     ;;
   --detect)
     data="$(find_data_dir || true)"
@@ -59,4 +157,4 @@ fi
 if command -v vinegar >/dev/null 2>&1; then
   exec vinegar "$@"
 fi
-die "Vinegar is not installed. Install it with: flatpak install -y --user flathub org.vinegarhq.Vinegar"
+die "Vinegar is not installed. Run: rbx-studio --doctor, then references/install.md section B"

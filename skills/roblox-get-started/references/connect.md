@@ -29,7 +29,7 @@ Then ask the user to repeat their original request, and say **continue Roblox se
 dsh --profile web --dump-config | grep -A 2 dsh-rbx
 ```
 
-should show one `dsh-rbx` row. `../../bin/rbx-studio-mcp --detect` checks the Linux side.
+should show one `dsh-rbx` row. `<BIN>/rbx-studio-mcp --detect` checks the Linux side.
 
 ### Where this can run
 

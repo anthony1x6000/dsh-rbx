@@ -20,7 +20,7 @@ Call `mcp__Roblox_Studio__list_roblox_studios`. Each entry has `id` (the `studio
 
 - `[]`: Studio is closed, or its MCP setting is off. Go to `roblox-get-started`.
 - `mode: "Unavailable"` with `state: "Place is not open"`: Studio is running with no place. Open one (section 2).
-- `responsive: false`: Studio is busy. Re-list after a pause, and don't loop quickly. If it stays unresponsive, tell the user. Don't kill it.
+- `responsive: false`: Studio is busy. Re-list once; if it's still unresponsive, tell the user and re-list when they say it's done. Don't kill it, and don't loop.
 - Several entries: match `name` to what the user said, or ask.
 
 Pass `studio_id` to every call, taken from the latest reply. It can change when a place opens or closes. An `open_place` reply says that Studio reconnects "within a few seconds", so retry a call that fails before then. "The requested `studio_id` is not connected" means: re-list, then use the entry whose `name` matches.
@@ -31,6 +31,7 @@ Pass `studio_id` to every call, taken from the latest reply. It can change when 
 
 - **~/Documents works with no setup.** Vinegar's Flatpak already has access to it.
 - **~/Projects needs a grant.** On activation the dsh-rbx plugin gives the Vinegar Flatpak read-only access to `projectsDir` (default `~/Projects`), when the Flatpak is installed and the directory exists. The plugin logs what it did. **Studio must be restarted to see a new grant.** Past sessions hit "The file failed to open" on ~/Projects paths. The same file opened once a copy was in a location Vinegar could read. Don't make that copy to work around it. If the grant is missing or failed, ask the user.
+- **Projects outside `~/Projects` and `~/Documents`** are not readable by Vinegar by default. Run `{{DSH_RBX_BIN}}/rbx-studio --doctor <project dir>` to check. If it says no, the user approves the one-line grant in `roblox-get-started` `references/install.md` section E, then restarts Studio. The grant is read-only, so saving into that directory may fail; say so.
 - Don't copy `.rbxl` files around to make them openable. Open the real file.
 - "A place is already open. Call close_place first." Save and close the current place first (section 6).
 - "GetPlaceInfoFailure: Does not meet open place requirements" means Studio rejected the file. Check how the file was built. Don't guess a fix.
@@ -78,7 +79,7 @@ If the user has an open place with changes you didn't make, don't close it witho
 | "A place is already open" | A place is open | Save, close, then open |
 | "The file failed to open" | Studio can't read the file | Section 2 (grant, restart Studio, or check the file) |
 | `GetPlaceInfoFailure` | Studio rejected the file as a place | Check how it was built |
-| `responsive: false` | Studio is busy | Wait, re-list, then tell the user |
+| `responsive: false` | Studio is busy | Re-list once, then tell the user |
 | Open Cloud: "not a file or inside a directory shared with the Assistant" | Studio's local file access doesn't include that path | Ask the user to add the directory under Studio's Assistant Settings, MCP Permissions, Local file access |
 | `flatpak run` from a sandboxed shell: "Unable to allocate instance id" | The sandbox can't start Vinegar | Ask the user to start Studio from their own session |
 
