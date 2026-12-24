@@ -82,6 +82,9 @@ If the user has an open place with changes you didn't make, don't close it witho
 | `responsive: false` | Studio is busy | Re-list once, then tell the user |
 | Open Cloud: "not a file or inside a directory shared with the Assistant" | Studio's local file access doesn't include that path | Ask the user to add the directory under Studio's Assistant Settings, MCP Permissions, Local file access |
 | `flatpak run` from a sandboxed shell: "Unable to allocate instance id" | The sandbox can't start Vinegar | Ask the user to start Studio from their own session |
+| `script_read` returns the whole file despite line range | `should_read_entire_file` defaults to true | Pass `should_read_entire_file: false` with your start/end line |
+| `user_mouse_input` rejects `wait_time_ms` | Value outside allowed bounds | Keep `wait_time_ms` within the schema's bounds |
+| `execute_luau` fails on Client datamodel in Edit mode | No playtest is running | Use Edit/Server datamodel or call `start_stop_play` first |
 
 ## 8. Where the guards apply
 
