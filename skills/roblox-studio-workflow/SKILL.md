@@ -85,6 +85,8 @@ If the user has an open place with changes you didn't make, don't close it witho
 | `script_read` returns the whole file despite line range | `should_read_entire_file` defaults to true | Pass `should_read_entire_file: false` with your start/end line |
 | `user_mouse_input` rejects `wait_time_ms` | Value outside allowed bounds | Keep `wait_time_ms` within the schema's bounds |
 | `execute_luau` fails on Client datamodel in Edit mode | No playtest is running | Use Edit/Server datamodel or call `start_stop_play` first |
+| `list_roblox_skills` returns `Place is not open` | No place loaded in Studio yet | Open a place first (section 2), then load skills |
+| `video_capture` returns `NoDeviceSupport` | Recording unsupported under Linux/Wine | Don't call stop after failed start; use targeted `screen_capture` instead (avoid retaking identical camera views) |
 
 ## 8. Where the guards apply
 
